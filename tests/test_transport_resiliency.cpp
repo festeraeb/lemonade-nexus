@@ -651,6 +651,27 @@ TEST_F(MuxPolicyTest, FailedTryGoesBackToWssAndBacksOff) {
     EXPECT_GE(now - back, 2000ms);
 }
 
+// A device whose UDP never answers (only the WSS rung works, e.g. behind a tunnel provider): the
+// tries back to UDP thin out to one per trial_backoff_max, with the production timing.
+TEST(MuxPolicyTrials, UdpThatNeverAnswersIsTriedLessAndLess) {
+    MuxPolicy::Timing t;  // production defaults
+    MuxPolicy p(t);
+    const auto start = MuxPolicy::Clock::now();
+    p.install(TransportPath::Wss, start);
+    std::vector<MuxPolicy::Clock::time_point> tries;
+    for (auto now = start; now - start < std::chrono::hours(1); now += std::chrono::milliseconds(100)) {
+        p.on_reply(TransportPath::Wss, now);  // the WSS rung keeps answering; UDP never does
+        if (p.decide(now, true) == MuxPolicy::Action::TryUdp) tries.push_back(now);
+    }
+    ASSERT_GE(tries.size(), 4u);
+    // An hour costs few tries (each blacks out the tunnel for up to trial_window).
+    EXPECT_LE(tries.size(), 12u) << "tries in an hour";
+    for (std::size_t i = 2; i < tries.size(); ++i) {
+        EXPECT_GE(tries[i] - tries[i - 1], tries[i - 1] - tries[i - 2] - std::chrono::seconds(1)) << i;
+    }
+    EXPECT_GE(tries.back() - tries[tries.size() - 2], std::chrono::minutes(5));
+}
+
 TEST_F(MuxPolicyTest, ClosedWssMovesToUdpAtOnce) {
     MuxPolicy p(timing());
     p.install(TransportPath::Wss, t0);

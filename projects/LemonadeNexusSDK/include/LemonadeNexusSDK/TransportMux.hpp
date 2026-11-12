@@ -81,9 +81,12 @@ public:
         std::chrono::milliseconds hold_down{10000};
         /// How long a try of the Udp rung may take to give a reply.
         std::chrono::milliseconds trial_window{600};
-        /// Delay before the next try after a failed one; doubles per failure.
+        /// Delay before the next try after a failed one; doubles per failure. Each failed try
+        /// sends the tunnel's traffic to the dead UDP rung for up to trial_window, so a device
+        /// that can only use WSS (UDP blocked) pays one such gap per try: the cap keeps that to
+        /// one gap per 10 minutes once UDP has failed a few times in a row.
         std::chrono::milliseconds trial_backoff_min{5000};
-        std::chrono::milliseconds trial_backoff_max{60000};
+        std::chrono::milliseconds trial_backoff_max{600000};
 
         [[nodiscard]] std::chrono::milliseconds dead_after() const {
             return probe_interval * static_cast<int>(miss_limit);
