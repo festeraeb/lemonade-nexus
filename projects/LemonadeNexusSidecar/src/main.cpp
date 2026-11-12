@@ -19,6 +19,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -104,6 +105,8 @@ struct SidecarConfig {
     long        parent_pid{0};
     std::string log_level{"info"};
     bool        pin_server{false};             // keep the configured endpoint (no SEIP switch)
+    std::string ca_bundle;                     // PEM roots the SDK verifies servers against (ln_set_ca_bundle_path)
+    std::map<std::string, std::string> address_map; // advertised host -> reachable address; "host:port" -> "host:port" alias
     bool        inference{false};              // join as a Tier 3 inference node (ln_set_inference_node)
     std::string catalog_path;                  // service catalog JSON registered on the first exposed vport
     std::string genesis_key;                   // base64 Genesis key to pin for Tier 1 verification
@@ -153,6 +156,10 @@ void apply_json_config(SidecarConfig& cfg, const nlohmann::json& j) {
     if (j.contains("genesis_key"))  cfg.genesis_key   = j.at("genesis_key").get<std::string>();
     if (j.contains("device_name"))  cfg.device_name   = j.at("device_name").get<std::string>();
     if (j.contains("leave"))        cfg.leave         = j.at("leave").get<bool>();
+    if (j.contains("pin_server"))   cfg.pin_server    = j.at("pin_server").get<bool>();
+    if (j.contains("ca_bundle"))    cfg.ca_bundle     = j.at("ca_bundle").get<std::string>();
+    if (j.contains("address_map") && j.at("address_map").is_object())
+        cfg.address_map = j.at("address_map").get<std::map<std::string, std::string>>();
     if (j.contains("leave_after_sec")) cfg.leave_after_sec = j.at("leave_after_sec").get<int>();
     if (j.contains("services") && j.at("services").is_array()) {
         for (const auto& service : j.at("services")) {
@@ -357,6 +364,13 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // A device outside the servers' network: the roots it trusts (a public certificate in front of
+    // a tunnel plus the network's own CA for the private API) and how it reaches advertised names.
+    if (!cfg.ca_bundle.empty()) lnsdk::set_ca_bundle_path(cfg.ca_bundle);
+    if (!cfg.address_map.empty()) {
+        lnsdk::set_address_map(cfg.address_map);
+        spdlog::info("Address map: {} entr{}", cfg.address_map.size(), cfg.address_map.size() == 1 ? "y" : "ies");
+    }
     lnsdk::ServerConfig sc(cfg.host, cfg.port, cfg.use_tls);
     // Pin only when asked. --server must be a cert FQDN (verification is always
     // on); pinning keeps the SDK on that FQDN instead of switching to the
@@ -376,6 +390,13 @@ int main(int argc, char* argv[]) {
         spdlog::warn("config \"services\" is beyond the announce bounds (at most {} services with "
                      "short plain names and ports 1-65535); none are announced",
                      lnsdk::kMaxAnnouncedServices);
+    }
+    // An invite is single-use: once this device has joined (marker in data_root), never send it again,
+    // so a link token left in the environment or config does not block later sign-ins.
+    const std::string joined_marker = cfg.data_root + "/joined";
+    if (!cfg.link_token.empty() && std::filesystem::exists(joined_marker)) {
+        spdlog::info("This device joined before ({}): the invite is not sent again", joined_marker);
+        cfg.link_token.clear();
     }
     if (!cfg.link_token.empty()) client.set_link_token(cfg.link_token);
     // Tier 3: the server records is_inference when it creates the endpoint, so
@@ -628,8 +649,12 @@ int main(int argc, char* argv[]) {
                              res.value.node_id, res.value.tunnel_ip);
 
                 // The link token is single-use and now consumed; drop it so a
-                // later re-join doesn't replay it.
+                // later re-join doesn't replay it, and remember the join across restarts.
                 client.set_link_token("");
+                {
+                    std::ofstream marker(joined_marker, std::ios::trunc);
+                    marker << res.value.node_id << "\n";
+                }
 
                 if (cfg.leave) {
                     // One-shot cleanup of a device (test devices, a retired node): the SDK

@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,6 +45,11 @@ void set_ca_bundle_path(std::string path);
 
 /// The bundle set with set_ca_bundle_path(), or empty for the default trust.
 [[nodiscard]] std::string ca_bundle_path();
+
+/// Process-wide client address map (same as ln_set_address_map): advertised host or IPv4 -> an
+/// address this device can reach, and "host:port" -> "host:port" endpoint aliases for HTTPS (a
+/// tunnel hostname in front of a server). Empty clears it. Set it before the first client.
+void set_address_map(std::map<std::string, std::string> map);
 
 /// Standalone C++ client for the Lemonade-Nexus server.
 ///

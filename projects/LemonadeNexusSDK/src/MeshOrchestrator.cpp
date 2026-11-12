@@ -2,6 +2,7 @@
 #include <LemonadeNexusSDK/LemonadeNexusClient.hpp>
 #include <LemonadeNexusSDK/BoringtunMesh.hpp>
 #include <LemonadeNexusSDK/RelayChannel.hpp>
+#include <LemonadeNexus/Network/AddressMap.hpp>
 
 #include <spdlog/spdlog.h>
 
@@ -809,7 +810,8 @@ std::vector<RelayCandidate> MeshOrchestrator::relay_candidates() {
     for (const auto& server : membership.servers) {
         std::string wss;
         if (!server.host.empty() && server.port != 0) {
-            wss = "wss://" + server.host + ":" + std::to_string(server.port) + "/api/transport/ws/relay";
+            const auto [wss_host, wss_port] = nexus::network::AddressMap::dial(server.host, server.port);
+            wss = "wss://" + wss_host + ":" + std::to_string(wss_port) + "/api/transport/ws/relay";
         }
         out.push_back({server.node_id, server.host,
                        server.relay_port != 0 ? server.relay_port : kRelayPort, std::move(wss)});

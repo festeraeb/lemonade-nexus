@@ -6,10 +6,18 @@
 // the SDK applies it to the HTTPS clients (name -> address, the certificate is still verified against
 // the name), the server's dataplane endpoint, relay endpoints and peer endpoints. Process-wide, empty
 // by default (no change). A server never sets it.
+//
+// A key with a port ("w1.example.lan:9821") is an endpoint alias: HTTPS for that server endpoint is
+// dialled at the value ("nexus.example.com:443") instead, with TLS checked against the value's name
+// (for example a public certificate in front of a tunnel). The server endpoint keeps its own name and
+// port everywhere else, so Tier 1 endpoint proofs, which sign the server's own host and port, still
+// match; they authenticate the server end to end whatever carries the HTTPS.
 
 #include <map>
 #include <mutex>
+#include <cstdint>
 #include <string>
+#include <utility>
 
 namespace nexus::network {
 
@@ -42,6 +50,24 @@ public:
         const auto colon = ep.rfind(':');
         if (colon == std::string::npos || colon == 0) return ep;
         return host(ep.substr(0, colon)) + ep.substr(colon);
+    }
+
+    /// Where to dial HTTPS for the server endpoint host:port (itself when it has no alias).
+    static std::pair<std::string, uint16_t> dial(const std::string& host, uint16_t port) {
+        auto& s = state();
+        std::lock_guard lock(s.mtx);
+        auto it = s.map.find(host + ":" + std::to_string(port));
+        if (it == s.map.end()) return {host, port};
+        const auto& v = it->second;
+        const auto colon = v.rfind(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 >= v.size()) return {host, port};
+        try {
+            const int p = std::stoi(v.substr(colon + 1));
+            if (p <= 0 || p > 65535) return {host, port};
+            return {v.substr(0, colon), static_cast<uint16_t>(p)};
+        } catch (...) {
+            return {host, port};
+        }
     }
 
 private:

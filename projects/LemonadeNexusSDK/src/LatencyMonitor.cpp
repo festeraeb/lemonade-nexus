@@ -51,7 +51,8 @@ struct LatencyMonitor::Impl {
     // Measure RTT to a single endpoint via HTTPS GET /api/health
     double probe_one(const ServerEndpoint& ep) const {
         // Always HTTPS (verified by FQDN); the mesh has no plaintext path.
-        std::string url = "https://" + ep.host + ":" + std::to_string(ep.port);
+        const auto [dial_host, dial_port] = nexus::network::AddressMap::dial(ep.host, ep.port);
+        std::string url = "https://" + dial_host + ":" + std::to_string(dial_port);
 
         httplib::Client cli(url);
         if (!nexus::network::AddressMap::empty()) cli.set_hostname_addr_map(nexus::network::AddressMap::all());

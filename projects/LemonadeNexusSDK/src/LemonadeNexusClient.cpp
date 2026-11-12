@@ -1069,7 +1069,9 @@ struct LemonadeNexusClient::Impl {
     // plaintext path; `host` must be the server's cert FQDN (verified by
     // httplib's default trust-store check).
     static std::string base_url(const ServerEndpoint& ep) {
-        return "https://" + ep.host + ":" + std::to_string(ep.port);
+        // An endpoint alias (AddressMap) dials another name and port, e.g. a tunnel in front of it.
+        const auto [host, port] = nexus::network::AddressMap::dial(ep.host, ep.port);
+        return "https://" + host + ":" + std::to_string(port);
     }
 
     // --- Public transport state ---------------------------------------------
@@ -1752,6 +1754,10 @@ std::string& ca_bundle_storage() {
     return path;
 }
 }  // namespace
+
+void set_address_map(std::map<std::string, std::string> map) {
+    nexus::network::AddressMap::set(std::move(map));
+}
 
 void set_ca_bundle_path(std::string path) {
     std::lock_guard lock(ca_bundle_mutex());
@@ -3418,8 +3424,8 @@ Result<JoinResult> LemonadeNexusClient::join_network(const std::string& username
             !wss_path.empty() && wss_path.front() == '/') {
             const auto target = impl_->current_target();
             if (!target.host.empty() && target.port != 0) {
-                bt.wss_urls.push_back("wss://" + target.host + ":" + std::to_string(target.port) +
-                                      wss_path);
+                const auto [wss_host, wss_port] = nexus::network::AddressMap::dial(target.host, target.port);
+                bt.wss_urls.push_back("wss://" + wss_host + ":" + std::to_string(wss_port) + wss_path);
             }
         }
         if (const auto extra = resp->find("mesh_wss_urls"); extra != resp->end() && extra->is_array()) {

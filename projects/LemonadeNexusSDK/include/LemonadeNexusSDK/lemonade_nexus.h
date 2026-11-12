@@ -113,7 +113,10 @@ ln_error_t ln_set_ca_bundle_path(const char* path);
  *  this device can reach, for example {"w1.example.lan": "100.64.0.7", "192.168.1.10": "100.64.0.7"}.
  *  The SDK then dials the mapped address for HTTPS (the certificate is still verified against the
  *  name), for the server's dataplane endpoint, relays and peer endpoints. Process-wide; "{}" clears
- *  it. Set it before the first ln_create_tls. Returns LN_OK, LN_ERR_NULL_ARG, or LN_ERR_REJECTED for
+ *  it. A key with a port is an endpoint alias: {"w1.example.lan:9821": "nexus.example.com:443"}
+ *  dials HTTPS for that server endpoint (and its WebSocket transport route) at the value, with TLS
+ *  checked against the value's name; Tier 1 endpoint proofs still name the server's own host and
+ *  port. Set it before the first ln_create_tls. Returns LN_OK, LN_ERR_NULL_ARG, or LN_ERR_REJECTED for
  *  anything but an object of non-empty strings. */
 ln_error_t ln_set_address_map(const char* map_json);
 
