@@ -1,5 +1,7 @@
 #include <LemonadeNexus/Security/Consensus/HotStuffService.hpp>
 
+#include <spdlog/spdlog.h>
+
 #include <LemonadeNexus/Security/Consensus/QuorumValidation.hpp>
 #include <LemonadeNexus/Security/Policy/SecurityConstants.hpp>
 
@@ -539,7 +541,28 @@ HotStuffService::receive_timeout(const TimeoutVote& vote) {
     if (vote.network_id != config_.network_id) return ConsensusFailure::NetworkMismatch;
     if (vote.epoch != config_.epoch) return ConsensusFailure::EpochMismatch;
 
-    if (const auto bound = view_window_failure(vote.view)) return *bound;
+    if (const auto bound = view_window_failure(vote.view)) {
+        // A member whose view is more than the window ahead still tells this
+        // member where the committee is. Without it, members whose restart
+        // views drifted further apart than the window never meet: each one's
+        // timeouts are StaleView or ViewTooFar to the others, synchronize_view
+        // never sees them, and no certificate forms again (live network,
+        // 2026-11-16 to 12-01). The view is recorded only after the signature
+        // verifies, and the signature is checked only when the view raises
+        // that member's record, so a re-sent far timeout costs no work. The
+        // vote itself is still refused: it counts toward no certificate.
+        if (*bound == ConsensusFailure::ViewTooFar) {
+            const auto key = config_.vote_keys.find(vote.voter);
+            const auto known = far_timeout_views_.find(vote.voter);
+            if (key != config_.vote_keys.end() &&
+                (known == far_timeout_views_.end() || known->second < vote.view) &&
+                verify_digest(key->second, timeout_vote_signing_digest(vote), vote.signature)) {
+                far_timeout_views_[vote.voter] = vote.view;
+                synchronize_view();
+            }
+        }
+        return *bound;
+    }
 
     const auto key = config_.vote_keys.find(vote.voter);
     if (key == config_.vote_keys.end()) return ConsensusFailure::UnknownSigner;
@@ -594,12 +617,23 @@ void HotStuffService::synchronize_view() {
             highest[node] = entry->first;  // ascending, so the last write is the highest
         }
     }
+    // Members known only from timeouts beyond the window count the same way.
+    for (const auto& [node, view] : far_timeout_views_) {
+        if (view <= current_view_) continue;
+        const auto seen = highest.find(node);
+        if (seen == highest.end() || seen->second < view) highest[node] = view;
+    }
     if (highest.size() < witnesses) return;
     std::vector<View> views;
     views.reserve(highest.size());
     for (const auto& [node, view] : highest) views.push_back(view);
     std::sort(views.begin(), views.end(), [](View a, View b) { return b < a; });
+    const View before = current_view_;
     current_view_ = std::max(current_view_, views[witnesses - 1]);
+    if (current_view_ != before) {
+        spdlog::info("[consensus] view {} -> {}: joined the view that f + 1 members time out in",
+                     before.underlying(), current_view_.underlying());
+    }
 }
 
 std::variant<Proposal, ConsensusFailure> HotStuffService::make_proposal(
