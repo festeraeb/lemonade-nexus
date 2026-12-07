@@ -680,6 +680,21 @@ TEST_F(MuxPolicyTest, ClosedWssMovesToUdpAtOnce) {
     EXPECT_EQ(p.active(), TransportPath::Udp);
 }
 
+TEST_F(MuxPolicyTest, ABlockedUdpStaysOnTheTunnelWhileItReopens) {
+    MuxPolicy p(timing());
+    p.install(TransportPath::Udp, t0);
+    p.on_reply(TransportPath::Udp, t0 + 10ms);
+    // UDP goes silent: move to the tunnel.
+    EXPECT_EQ(p.decide(t0 + 2s, true), MuxPolicy::Action::MoveToWss);
+    p.on_reply(TransportPath::Wss, t0 + 2s + 10ms);
+    // The tunnel closes for a moment. UDP never answered since: do not flap to it.
+    EXPECT_EQ(p.decide(t0 + 2s + 50ms, false), MuxPolicy::Action::None);
+    EXPECT_EQ(p.active(), TransportPath::Wss);
+    // A UDP reply clears the verdict, and a closed tunnel moves to UDP again.
+    p.on_reply(TransportPath::Udp, t0 + 3s);
+    EXPECT_EQ(p.decide(t0 + 3s + 10ms, false), MuxPolicy::Action::MoveToUdp);
+}
+
 // ===========================================================================
 // MTU across rungs
 // ===========================================================================

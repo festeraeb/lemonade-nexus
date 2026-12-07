@@ -44,7 +44,10 @@ void MuxPolicy::install(TransportPath path, Clock::time_point now) {
 }
 
 void MuxPolicy::on_reply(TransportPath path, Clock::time_point now) {
-    if (path == TransportPath::Udp) last_reply_udp_ = now;
+    if (path == TransportPath::Udp) {
+        last_reply_udp_ = now;
+        udp_unreachable_ = false;
+    }
     if (path == TransportPath::Wss) last_reply_wss_ = now;
     if (path != TransportPath::None) dead_streak_ = 0;
 }
@@ -65,6 +68,7 @@ MuxPolicy::Action MuxPolicy::decide(Clock::time_point now, bool wss_ready) {
         trial_ = false;
         next_trial_ = now + backoff_;
         backoff_ = std::min(backoff_ * 2, timing_.trial_backoff_max);
+        udp_unreachable_ = true;
         if (wss_ready) {
             active_ = TransportPath::Wss;
             last_move_ = now;
@@ -84,6 +88,10 @@ MuxPolicy::Action MuxPolicy::decide(Clock::time_point now, bool wss_ready) {
     const bool dead = now - alive_since >= timing_.dead_after() * static_cast<int>(factor);
 
     if (active_ == TransportPath::Wss && !wss_ready) {
+        // A network that dropped our UDP (a hostile one) stays on the
+        // tunnel while it reopens: moving to a rung known not to answer
+        // only flaps the path every few seconds.
+        if (udp_unreachable_) return Action::None;
         active_ = TransportPath::Udp;
         last_move_ = now;
         return Action::MoveToUdp;
@@ -91,12 +99,14 @@ MuxPolicy::Action MuxPolicy::decide(Clock::time_point now, bool wss_ready) {
     if (dead) {
         if (active_ == TransportPath::Udp && wss_ready) {
             ++dead_streak_;
+            udp_unreachable_ = true;
             active_ = TransportPath::Wss;
             last_move_ = now;
             next_trial_ = now + timing_.hold_down;
             return Action::MoveToWss;
         }
         if (active_ == TransportPath::Wss) {
+            if (udp_unreachable_) return Action::None;  // neither rung answers; stay on the tunnel
             ++dead_streak_;
             active_ = TransportPath::Udp;
             last_move_ = now;

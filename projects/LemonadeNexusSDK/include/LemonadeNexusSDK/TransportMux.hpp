@@ -136,6 +136,7 @@ private:
     Clock::time_point next_trial_{};
     std::chrono::milliseconds backoff_{0};
     uint32_t          dead_streak_{0};
+    bool              udp_unreachable_{false};  ///< UDP went silent or failed a trial; cleared by a UDP reply
 };
 
 /// Bytes the rungs add around one inner IP packet.
