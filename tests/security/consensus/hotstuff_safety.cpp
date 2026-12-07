@@ -29,6 +29,43 @@ protected:
     std::optional<HotStuffService> service;
 };
 
+// A leader that never gets a quorum still proposes in every view it leads.
+// Nothing commits, so every uncertified proposal stays pending. The table
+// holds kMaxPendingProposals; once it is full, a proposal that could extend
+// the real chain was refused for good (PendingLimit), on every node alike.
+TEST_F(HotStuffSafety, PendingProposalsThatNeverCertifyDoNotBlockTheNextOne) {
+    make_service(0);
+    ASSERT_TRUE(service->synced());
+    const std::size_t cap = constants::kMaxPendingProposals;
+    const Digest genesis_qc_digest = nexus::security::qc_digest(harness.genesis_qc());
+    uint64_t view = 1;
+    std::size_t fed = 0;
+    uint8_t seed = 1;
+    // Fifty proposals per round, then the committee times out and the views
+    // move on, as they do while no quorum forms.
+    while (fed < cap + 22) {
+        const uint64_t start = view;
+        for (uint64_t v = start; v < start + 50; ++v, ++seed) {
+            const auto block = harness.make_block(1, v, test_genesis(), harness.genesis_qc(), seed);
+            const auto r = feed(block);
+            ASSERT_FALSE(r.rejected.has_value()) << "view " << v << " fed " << fed;
+            ++fed;
+        }
+        view = start + 60;
+        ASSERT_TRUE(std::holds_alternative<std::monostate>(
+            service->receive_timeout(harness.make_timeout(1, view, genesis_qc_digest))));
+        ASSERT_TRUE(std::holds_alternative<std::monostate>(
+            service->receive_timeout(harness.make_timeout(2, view, genesis_qc_digest))));
+        ASSERT_EQ(service->current_view(), view);
+    }
+    // A proposal of the next view, over a certified parent, must still be taken.
+    const auto next = harness.make_block(1, view, test_genesis(), harness.genesis_qc(),
+                                         static_cast<uint8_t>(0xF0));
+    const auto r = feed(next);
+    EXPECT_FALSE(r.rejected.has_value());
+    EXPECT_TRUE(r.vote.has_value());
+}
+
 TEST_F(HotStuffSafety, HappyChainVotesLocksAndCommits) {
     make_service(0);
     ASSERT_TRUE(service->synced());

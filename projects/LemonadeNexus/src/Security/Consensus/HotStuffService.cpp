@@ -169,6 +169,35 @@ std::size_t HotStuffService::pending_count() const {
     return count;
 }
 
+void HotStuffService::evict_stale_pending() {
+    // Blocks that must stay: the ancestors of the high and locked certificates.
+    std::set<Digest> keep;
+    for (const Digest* tip : {&high_qc_.proposal_digest, &locked_qc_.proposal_digest}) {
+        const Digest* d = tip;
+        while (true) {
+            if (*d == config_.genesis_digest) break;
+            const auto it = blocks_.find(*d);
+            if (it == blocks_.end() || !keep.insert(*d).second) break;
+            d = &it->second.proposal.parent_digest;
+        }
+    }
+    std::vector<std::pair<View, Digest>> stale;
+    for (const auto& [digest, record] : blocks_) {
+        if (record.proposal.height <= last_committed_height_) continue;
+        if (keep.contains(digest) || qc_by_block_.contains(digest)) continue;
+        if (record.proposal.view >= current_view_) continue;  // may still gather votes
+        stale.emplace_back(record.proposal.view, digest);
+    }
+    std::sort(stale.begin(), stale.end());
+    std::size_t pending = pending_count();
+    for (const auto& [view, digest] : stale) {
+        if (pending <= constants::kPendingEvictLow) break;
+        // accepted_by_view_ stays: a second block for that view is still equivocation.
+        blocks_.erase(digest);
+        --pending;
+    }
+}
+
 // Walks parent digests from the proposal through known blocks. Locked at
 // genesis means every proposal extends the lock.
 bool HotStuffService::extends_locked(const Proposal& proposal) const {
@@ -309,6 +338,9 @@ ProposalResult HotStuffService::receive_proposal(const Proposal& proposal,
         }
         result.rejected = ConsensusFailure::MissingParent;
         return result;
+    }
+    if (!blocks_.contains(digest) && pending_count() >= constants::kMaxPendingProposals) {
+        evict_stale_pending();
     }
     if (!blocks_.contains(digest) && pending_count() >= constants::kMaxPendingProposals) {
         result.rejected = ConsensusFailure::PendingLimit;
@@ -737,6 +769,7 @@ std::optional<ConsensusFailure> HotStuffService::adopt_certified_block(
         seen != accepted_by_view_.end() && seen->second != digest) {
         return ConsensusFailure::Equivocation;
     }
+    if (!known && pending_count() >= constants::kMaxPendingProposals) evict_stale_pending();
     if (!known && pending_count() >= constants::kMaxPendingProposals) {
         return ConsensusFailure::PendingLimit;
     }

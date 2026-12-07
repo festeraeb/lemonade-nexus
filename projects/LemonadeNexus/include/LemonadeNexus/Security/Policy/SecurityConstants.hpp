@@ -202,6 +202,8 @@ inline constexpr std::size_t kMaxConsensusBlockBytes = 48000;
 inline constexpr std::size_t kMaxTransitionsPerBlock = 128;
 inline constexpr uint64_t kMaxFutureViewDistance = 64;
 inline constexpr std::size_t kMaxPendingProposals = 128;
+// Stale pending proposals are dropped down to this many when the table is full.
+inline constexpr std::size_t kPendingEvictLow = 96;
 inline constexpr std::size_t kMaxQcSignatures = kMaxActiveTier1;
 
 // --- Security transport bounds (applied before any parse or crypto work) ----

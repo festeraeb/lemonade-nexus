@@ -247,6 +247,12 @@ private:
     [[nodiscard]] bool is_genesis_justify(const QuorumCertificate& justify) const;
     [[nodiscard]] bool extends_locked(const Proposal& proposal) const;
     [[nodiscard]] std::size_t pending_count() const;
+    /// Called when the pending table is full. Drops pending proposals from
+    /// views this node has left that never gathered a certificate and are no
+    /// ancestor of the high or locked certificate, oldest first, down to
+    /// kPendingEvictLow. Without it a run of views with no quorum fills the
+    /// table, and from then on no proposal is taken again.
+    void evict_stale_pending();
     [[nodiscard]] std::optional<ConsensusFailure> view_window_failure(View view) const;
     /// Enters the view that f + 1 distinct timeout voters above the current
     /// view prove at least one honest member reached. Liveness only.
