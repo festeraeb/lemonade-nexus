@@ -129,8 +129,13 @@ public:
         /// request counts as a failure and backs off, so a peer that is not
         /// running costs a request only every few minutes.
         std::chrono::milliseconds eager_period{300000};
-        /// How long a failed relay is skipped.
-        std::chrono::milliseconds relay_cooldown{300000};
+        /// How long a failed relay is skipped. A skipped relay leaves this
+        /// device's candidate list, and the relay a pair meets at is the best
+        /// hash over each side's own list, so the two sides miss each other
+        /// until the cooldown ends (measured on the laptop after a 20 s
+        /// network blip: no path to t440 for more than 3 minutes with 5
+        /// minutes). Keep it short.
+        std::chrono::milliseconds relay_cooldown{30000};
         /// How long a candidate list is reused.
         std::chrono::milliseconds candidate_ttl{60000};
         /// Channel timing passed to every RelayChannel.
