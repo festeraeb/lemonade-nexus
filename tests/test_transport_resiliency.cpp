@@ -1304,6 +1304,37 @@ TEST(BridgeAbuse, ConnectionsPerAddressAreLimited) {
     EXPECT_TRUE(wait_for([&] { return d.state() == WssTunnel::State::Open; }, 5s));
 }
 
+TEST(BridgeAbuse, ClientAddressComesFromCfConnectingIpOnlyBehindATrustedProxy) {
+    const std::vector<std::string> trusted{"127.0.0.1", "::1"};
+    EXPECT_EQ(TransportBridge::effective_client_address("127.0.0.1", "203.0.113.7", trusted), "203.0.113.7");
+    EXPECT_EQ(TransportBridge::effective_client_address("::1", "2001:db8::5", trusted), "2001:db8::5");
+    // Not a trusted peer: the header is ignored.
+    EXPECT_EQ(TransportBridge::effective_client_address("198.51.100.9", "203.0.113.7", trusted), "198.51.100.9");
+    // No header, or a value that is not a literal address: the peer is counted.
+    EXPECT_EQ(TransportBridge::effective_client_address("127.0.0.1", "", trusted), "127.0.0.1");
+    EXPECT_EQ(TransportBridge::effective_client_address("127.0.0.1", "not-an-ip", trusted), "127.0.0.1");
+    EXPECT_EQ(TransportBridge::effective_client_address("127.0.0.1", "1.2.3.4, 5.6.7.8", trusted), "127.0.0.1");
+    EXPECT_EQ(TransportBridge::effective_client_address("127.0.0.1", std::string(80, '1'), trusted), "127.0.0.1");
+}
+
+TEST(BridgeAbuse, DevicesBehindATrustedProxyAreCountedByTheirOwnAddress) {
+    UdpEcho echo;
+    TransportBridge::Limits limits;
+    limits.max_per_ip = 1;
+    PlainBridge pb(echo.port(), limits);  // the test client connects from 127.0.0.1, a trusted proxy
+    httplib::ws::WebSocketClient a(pb.url(), {{"CF-Connecting-IP", "203.0.113.1"}});
+    httplib::ws::WebSocketClient b(pb.url(), {{"CF-Connecting-IP", "203.0.113.2"}});
+    httplib::ws::WebSocketClient a2(pb.url(), {{"CF-Connecting-IP", "203.0.113.1"}});
+    ASSERT_TRUE(a.connect());
+    ASSERT_TRUE(wait_for([&] { return pb.bridge.active_connections() == 1; }, 3s));
+    ASSERT_TRUE(b.connect());
+    EXPECT_TRUE(wait_for([&] { return pb.bridge.active_connections() == 2; }, 3s));
+    // The same outside address again is refused by the per-address limit.
+    ASSERT_TRUE(a2.connect());
+    EXPECT_TRUE(wait_for([&] { return pb.bridge.counters().refused_per_ip == 1u; }, 3s));
+    EXPECT_EQ(pb.bridge.active_connections(), 2u);
+}
+
 TEST(BridgeAbuse, AMessageLargerThanADatagramEndsTheConnection) {
     UdpEcho echo;
     PlainBridge pb(echo.port(), {});

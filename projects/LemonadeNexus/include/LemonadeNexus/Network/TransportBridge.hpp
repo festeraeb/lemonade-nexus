@@ -38,6 +38,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace nexus::network {
 
@@ -63,6 +64,12 @@ public:
         /// A connection that carries nothing in either direction for this
         /// long is closed.
         std::chrono::seconds idle_timeout{90};
+        /// Peer addresses of a reverse proxy that this server trusts to set
+        /// CF-Connecting-IP (a local cloudflared). For a connection from one
+        /// of these addresses the per-address limit counts the address in
+        /// that header, not the proxy's. Any other peer is counted by its own
+        /// address and the header is ignored.
+        std::vector<std::string> trusted_proxies{"127.0.0.1", "::1"};
     };
 
     struct Counters {
@@ -100,6 +107,13 @@ public:
     /// Refuse new connections and close the open ones within about one
     /// second. Idempotent.
     void stop();
+
+    /// The address the per-address limit counts for a connection: the
+    /// CF-Connecting-IP value when `peer` is in `trusted_proxies` and the
+    /// value is a plain IPv4 or IPv6 address, otherwise `peer`.
+    [[nodiscard]] static std::string effective_client_address(
+        const std::string& peer, const std::string& cf_connecting_ip,
+        const std::vector<std::string>& trusted_proxies);
 
     [[nodiscard]] std::size_t active_connections() const { return active_.load(); }
     [[nodiscard]] Counters counters() const;

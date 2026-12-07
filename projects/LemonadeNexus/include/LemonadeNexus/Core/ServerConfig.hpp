@@ -92,6 +92,10 @@ struct ServerConfig {
     /// address: raise the per-address limit there.
     std::size_t transport_bridge_max_connections{32};
     std::size_t transport_bridge_max_per_ip{4};
+    /// Peer addresses of a trusted reverse proxy (a local cloudflared). A
+    /// bridge connection from one of them is counted against the client
+    /// address in its CF-Connecting-IP header.
+    std::vector<std::string> transport_bridge_trusted_proxies{"127.0.0.1", "::1"};
 
     /// Operator admission list for new devices (CESARops fork). Empty URL = open
     /// registration as upstream. "http://host:port" of the gate service.

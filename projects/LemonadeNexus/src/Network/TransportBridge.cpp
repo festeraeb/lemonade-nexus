@@ -85,6 +85,24 @@ bool TransportBridge::add_target(const std::string& name, uint16_t udp_port) {
     return true;
 }
 
+std::string TransportBridge::effective_client_address(
+    const std::string& peer, const std::string& cf_connecting_ip,
+    const std::vector<std::string>& trusted_proxies) {
+    if (cf_connecting_ip.empty() || cf_connecting_ip.size() > 45) return peer;
+    if (std::find(trusted_proxies.begin(), trusted_proxies.end(), peer) == trusted_proxies.end()) {
+        return peer;
+    }
+    // Accept only a literal IPv4 or IPv6 address, so a header value cannot
+    // become a counting key of any other shape.
+    sockaddr_in  v4{};
+    sockaddr_in6 v6{};
+    if (inet_pton(AF_INET, cf_connecting_ip.c_str(), &v4.sin_addr) == 1 ||
+        inet_pton(AF_INET6, cf_connecting_ip.c_str(), &v6.sin6_addr) == 1) {
+        return cf_connecting_ip;
+    }
+    return peer;
+}
+
 void TransportBridge::register_routes(httplib::Server& server) {
     // cpp-httplib writes a WebSocket frame's header, length, and payload as
     // separate writes. With Nagle on, the payload waits for the ACK of the
@@ -95,7 +113,10 @@ void TransportBridge::register_routes(httplib::Server& server) {
     for (const auto& [name, port] : targets_) {
         server.WebSocket(kTransportBridgePathPrefix + name,
                          [this, port = port](const httplib::Request& req, httplib::ws::WebSocket& ws) {
-                             serve(req.remote_addr, port, ws);
+                             serve(effective_client_address(req.remote_addr,
+                                                            req.get_header_value("CF-Connecting-IP"),
+                                                            limits_.trusted_proxies),
+                                   port, ws);
                          });
     }
 }

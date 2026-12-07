@@ -928,6 +928,7 @@ int main(int argc, char* argv[]) {
         nexus::network::TransportBridge::Limits bridge_limits;
         bridge_limits.max_connections = config.transport_bridge_max_connections;
         bridge_limits.max_per_ip = config.transport_bridge_max_per_ip;
+        bridge_limits.trusted_proxies = config.transport_bridge_trusted_proxies;
         transport_bridge = std::make_unique<nexus::network::TransportBridge>(bridge_limits);
         (void)transport_bridge->add_target("dataplane", udp_port);
         (void)transport_bridge->add_target("relay", relay.local_port());
