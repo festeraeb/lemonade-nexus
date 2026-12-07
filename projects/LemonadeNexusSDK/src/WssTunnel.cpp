@@ -1,6 +1,7 @@
 #include <LemonadeNexusSDK/WssTunnel.hpp>
 
 #include <LemonadeNexusSDK/LemonadeNexusClient.hpp>
+#include <LemonadeNexus/Network/UdpSocketOptions.hpp>
 
 #include <httplib.h>
 #include <spdlog/spdlog.h>
@@ -57,6 +58,10 @@ struct WssTunnel::Impl {
     std::atomic<int64_t>       connect_ms{-1};
     std::atomic<bool>          running{false};
     std::chrono::steady_clock::time_point opened_at{};
+    // The WebSocket client's TCP socket, saved when the client creates it. The
+    // read timeout is long (it also bounds the TLS handshake and the upgrade
+    // reply), so close() shuts this socket down to end a blocked read now.
+    std::atomic<wss_socket_t>  ws_sock{kNoSocket};
 
     // The local sender, learned from the first datagram when inner_port is
     // 0. Written by the UDP thread, read by the WebSocket thread.
@@ -130,13 +135,20 @@ void WssTunnel::Impl::run_ws() {
         // One datagram per message, sent at once: Nagle would hold a small
         // message back for the previous one's ACK.
         ws->set_tcp_nodelay(true);
-        ws->set_read_timeout(std::chrono::milliseconds(200));
+        // httplib uses the read timeout for every wait of the TLS handshake
+        // and for the upgrade reply, not only for reads of an open tunnel. A
+        // short value (this was 200 ms) fails a handshake whenever one round
+        // trip through the edge is slower than that, which on a laptop on
+        // Wi-Fi under load it often is. Give the open the connect timeout;
+        // close() ends a blocked read through the saved socket.
+        ws->set_read_timeout(opts.connect_timeout);
+        ws->set_socket_options([this](auto s) {
+            ws_sock.store(static_cast<wss_socket_t>(s));
 #ifdef __APPLE__
-        ws->set_socket_options([](httplib::socket_t s) {
             int on = 1;
             ::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-        });
 #endif
+        });
     }
 
     const auto opened = ws->connect();
@@ -144,7 +156,11 @@ void WssTunnel::Impl::run_ws() {
         http_status.store(std::max(opened.status(), 0));
         fail(opened.status() > 0 ? Failure::Upgrade : Failure::Connect);
         running.store(false);
-        spdlog::info("[WssTunnel] {} not opened ({}, status {}, ssl {}, backend {:#x})", opts.url,
+        spdlog::info("[WssTunnel] {} not opened after {} ms ({}, status {}, ssl {}, backend {:#x})",
+                     opts.url,
+                     std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now() - opened_at)
+                         .count(),
                      httplib::to_string(opened.error()), opened.status(), opened.ssl_error(),
                      static_cast<unsigned long>(opened.ssl_backend_error()));
         return;
@@ -254,6 +270,7 @@ bool WssTunnel::open(Options options) {
 
     const wss_socket_t sock = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (sock == kNoSocket) return false;
+    nexus::network::disable_udp_connreset(sock);
 #ifdef _WIN32
     DWORD timeout_ms = 100;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),
@@ -302,6 +319,17 @@ void WssTunnel::close() {
         std::lock_guard client_lock(impl_->client_mtx);
         if (impl_->state.load() == State::Open && impl_->client && impl_->client->is_open()) {
             impl_->client->close(httplib::ws::CloseStatus::GoingAway, "closed");
+        }
+        // The reader waits up to the read timeout for the next frame; when
+        // the peer is not answering the close, end that wait now. The socket
+        // stays open (the client owns it) until the client is reset below.
+        const wss_socket_t ws_sock = impl_->ws_sock.load();
+        if (impl_->state.load() == State::Open && ws_sock != kNoSocket) {
+#ifdef _WIN32
+            ::shutdown(ws_sock, SD_BOTH);
+#else
+            ::shutdown(ws_sock, SHUT_RDWR);
+#endif
         }
     }
 #endif

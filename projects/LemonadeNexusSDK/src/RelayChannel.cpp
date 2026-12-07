@@ -1,5 +1,6 @@
 #include <LemonadeNexusSDK/RelayChannel.hpp>
 #include <LemonadeNexus/Network/AddressMap.hpp>
+#include <LemonadeNexus/Network/UdpSocketOptions.hpp>
 
 #include <LemonadeNexus/Relay/RelayWire.hpp>
 #include <LemonadeNexus/Security/CanonicalEncoding.hpp>
@@ -271,6 +272,7 @@ bool RelayChannel::open(Options options) {
     ensure_sockets();
     const socket_t sock = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (sock == kInvalidSocket) return false;
+    nexus::network::disable_udp_connreset(sock);
 #ifdef _WIN32
     DWORD timeout_ms = 100;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),

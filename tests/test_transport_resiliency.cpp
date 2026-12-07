@@ -24,6 +24,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -788,6 +789,131 @@ TEST(WssFraming, ForeignLocalSenderIsDropped) {
     EXPECT_EQ(srv.bridge().counters().datagrams_up, 0u);
     ::close(inner);
     ::close(other);
+}
+
+/// A TCP relay in front of a server that holds back everything the server
+/// sends for `delay` (a slow edge: the first answer of each connection, the
+/// TLS ServerHello, arrives late), the way a loaded Wi-Fi uplink does.
+class SlowEdge {
+public:
+    SlowEdge(uint16_t server_port, std::chrono::milliseconds delay)
+        : server_port_(server_port), delay_(delay) {
+        lsock_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        int on = 1;
+        ::setsockopt(lsock_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(lsock_, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        ::listen(lsock_, 8);
+        socklen_t len = sizeof a;
+        ::getsockname(lsock_, reinterpret_cast<sockaddr*>(&a), &len);
+        port_ = ntohs(a.sin_port);
+        acceptor_ = std::thread([this] {
+            while (!stop_) {
+                pollfd pfd{lsock_, POLLIN, 0};
+                if (::poll(&pfd, 1, 100) <= 0) continue;
+                const int c = ::accept(lsock_, nullptr, nullptr);
+                if (c < 0) continue;
+                std::lock_guard lock(mtx_);
+                pumps_.emplace_back([this, c] { pump(c); });
+            }
+        });
+    }
+    ~SlowEdge() {
+        stop_ = true;
+        if (acceptor_.joinable()) acceptor_.join();
+        for (auto& t : pumps_) t.join();
+        ::close(lsock_);
+    }
+    uint16_t port() const { return port_; }
+
+private:
+    void pump(int c) {
+        const int u = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = htons(server_port_);
+        if (::connect(u, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+            ::close(u);
+            ::close(c);
+            return;
+        }
+        bool first_from_server = true;
+        char buf[16384];
+        while (!stop_) {
+            pollfd pfds[2] = {{c, POLLIN, 0}, {u, POLLIN, 0}};
+            if (::poll(pfds, 2, 100) <= 0) continue;
+            if (pfds[0].revents & (POLLIN | POLLHUP)) {
+                const ssize_t n = ::recv(c, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                ::send(u, buf, static_cast<size_t>(n), 0);
+            }
+            if (pfds[1].revents & (POLLIN | POLLHUP)) {
+                const ssize_t n = ::recv(u, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                if (first_from_server) {
+                    std::this_thread::sleep_for(delay_);
+                    first_from_server = false;
+                }
+                ::send(c, buf, static_cast<size_t>(n), 0);
+            }
+        }
+        ::close(u);
+        ::close(c);
+    }
+
+    uint16_t                  server_port_;
+    std::chrono::milliseconds delay_;
+    int                       lsock_{-1};
+    uint16_t                  port_{0};
+    std::atomic<bool>         stop_{false};
+    std::thread               acceptor_;
+    std::mutex                mtx_;
+    std::vector<std::thread>  pumps_;
+};
+
+// The open (TLS handshake and the upgrade reply) must wait for a slow edge. It
+// used to share the tunnel's 200 ms read timeout and failed whenever one round
+// trip took longer.
+TEST(WssOpen, ASlowEdgeStillOpensTheTunnel) {
+    UdpEcho echo;
+    BridgeServer srv({{"echo", echo.port()}});
+    ASSERT_TRUE(srv.ok());
+    SlowEdge edge(srv.port(), 600ms);
+    uint16_t inner_port = 0;
+    const int inner = udp_socket_bound(&inner_port);
+    auto opts = srv.tunnel_options("echo", edge.port());
+    opts.inner_port = inner_port;
+    opts.connect_timeout = 5000ms;
+    WssTunnel tunnel;
+    ASSERT_TRUE(tunnel.open(opts));
+    EXPECT_TRUE(wait_for([&] { return tunnel.state() == WssTunnel::State::Open; }, 8s))
+        << "failure " << int(tunnel.failure()) << " status " << tunnel.http_status();
+    EXPECT_GE(tunnel.connect_time().count(), 600);
+    tunnel.close();
+    ::close(inner);
+}
+
+// A tunnel whose peer went silent closes at once, not after the (long) read
+// timeout.
+TEST(WssOpen, CloseDoesNotWaitForTheReadTimeout) {
+    UdpEcho echo;
+    BridgeServer srv({{"echo", echo.port()}});
+    ASSERT_TRUE(srv.ok());
+    uint16_t inner_port = 0;
+    const int inner = udp_socket_bound(&inner_port);
+    auto opts = srv.tunnel_options("echo");
+    opts.inner_port = inner_port;
+    opts.connect_timeout = 5000ms;
+    WssTunnel tunnel;
+    ASSERT_TRUE(tunnel.open(opts));
+    ASSERT_TRUE(wait_for([&] { return tunnel.state() == WssTunnel::State::Open; }, 5s));
+    const auto t0 = Clock::now();
+    tunnel.close();
+    EXPECT_LT(Clock::now() - t0, 1500ms);
+    ::close(inner);
 }
 
 TEST(WssFraming, BridgeClosesATextMessageAndCountsNoDatagram) {

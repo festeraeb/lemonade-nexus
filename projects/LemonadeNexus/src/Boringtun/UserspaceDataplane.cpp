@@ -3,6 +3,7 @@
 #include <LemonadeNexus/Boringtun/WireProtocol.hpp>
 #include <LemonadeNexus/Network/StunWire.hpp>
 #include <LemonadeNexus/Network/AddressMap.hpp>
+#include <LemonadeNexus/Network/UdpSocketOptions.hpp>
 
 #include <boringtun_ffi.h>
 #include <sodium.h>
@@ -204,6 +205,7 @@ intptr_t UserspaceDataplane::open_socket(uint16_t port, uint16_t& bound_port) co
     int no_sigpipe = 1;
     setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
 #endif
+    nexus::network::disable_udp_connreset(sock);
     int bufsize = 1 << 20;
     setsockopt(sock, SOL_SOCKET, SO_RCVBUF,
                reinterpret_cast<const char*>(&bufsize), sizeof(bufsize));
