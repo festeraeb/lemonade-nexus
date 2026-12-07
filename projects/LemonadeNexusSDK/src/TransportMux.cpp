@@ -214,6 +214,9 @@ struct TransportMux::Impl {
     MuxPolicy                  policy;
     std::unique_ptr<WssTunnel> tunnel;
     std::string                wss_ep;
+    // The tunnel endpoint the dataplane peer was last pinned to (by a move to
+    // the WSS rung, or by follow_replaced_tunnel_locked). Empty: none.
+    std::string                pinned_wss_ep;
     Clock::time_point          next_wss_open{};
     std::chrono::milliseconds  wss_backoff{0};
     Stats                      stats;
@@ -271,6 +274,7 @@ struct TransportMux::Impl {
             if (st == WssTunnel::State::Open) {
                 wss_backoff = opts.wss_reopen_min;
                 route_failures = 0;
+                follow_replaced_tunnel_locked();
                 return;
             }
             if (st == WssTunnel::State::Connecting) return;
@@ -309,6 +313,23 @@ struct TransportMux::Impl {
         tunnel = std::move(fresh);
     }
 
+    /// A tunnel that replaced a closed one listens on another loopback port.
+    /// When the policy kept the WSS rung through the gap (UDP is known not to
+    /// answer, so a closed tunnel moves nothing), the dataplane peer is still
+    /// pinned to the old port and every send ends in ICMP unreachable: the
+    /// mesh stays down until the process restarts. Point it at the new tunnel
+    /// and start a handshake there. Caller holds mtx.
+    void follow_replaced_tunnel_locked() {
+        if (policy.active() != TransportPath::Wss || wss_ep.empty() || wss_ep == pinned_wss_ep) {
+            return;
+        }
+        (void)dp.repoint_endpoint(opts.peer_pubkey, wss_ep, true);
+        (void)dp.probe_endpoints(opts.peer_pubkey, {wss_ep});
+        pinned_wss_ep = wss_ep;
+        ++stats.moves;
+        spdlog::info("[TransportMux] path -> wss (new tunnel {})", wss_ep);
+    }
+
     bool wss_ready_locked() const {
         return tunnel && tunnel->state() == WssTunnel::State::Open;
     }
@@ -333,6 +354,7 @@ struct TransportMux::Impl {
             // Pinned: packets still in flight on the old rung must not
             // pull the peer back by roaming.
             (void)dp.repoint_endpoint(opts.peer_pubkey, ep, true);
+            if (to == TransportPath::Wss) pinned_wss_ep = ep;
             ++stats.moves;
             if (failover) {
                 ++stats.failovers;
@@ -465,6 +487,7 @@ TransportPath TransportMux::Impl::establish_once() {
                 (void)dp.repoint_endpoint(opts.peer_pubkey, info->endpoint, true);
                 policy.install(winner, done);
                 policy.on_reply(winner, done);
+                if (winner == TransportPath::Wss) pinned_wss_ep = wss_ep;
                 stats.established_on = winner;
                 stats.establish_ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(done - t0).count();

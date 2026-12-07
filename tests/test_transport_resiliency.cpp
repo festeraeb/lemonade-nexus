@@ -1578,6 +1578,53 @@ TEST(TransportWssList, ARouteThatDiesFailsOverToTheNextOne) {
     mux.stop();
 }
 
+// UDP does not get through (a hostile network), and the policy has learned it:
+// a try of the UDP rung failed. The tunnel then dies and a new one opens on
+// another route (another loopback port). The dataplane must follow the new
+// tunnel; the policy stays on the WSS rung the whole time, so nothing else
+// moves the pinned endpoint. Measured on the laptop: the endpoint kept the
+// closed tunnel's port, every send ended in ICMP unreachable (10054), and the
+// mesh never came back.
+TEST(TransportWssList, ADeadTunnelReplacedAfterUdpFailedStillCarriesTraffic) {
+    ASSERT_GE(sodium_init(), 0);
+    MeshPair mesh([](httplib::Server& api) {
+        api.Get("/ping", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content("pong", "text/plain");
+        });
+    });
+    mesh.shim->set_blocked(true);
+    auto first = std::make_unique<BridgeServer>(
+        std::vector<std::pair<std::string, uint16_t>>{{"dataplane", mesh.server_dp.bound_port()}});
+    ASSERT_TRUE(first->ok());
+    PlainBridge second(mesh.server_dp.bound_port(), {});
+    auto o = mesh.mux_options(first->tunnel_options("dataplane"));
+    o.wss_urls = {first->url("dataplane"), second.url()};
+    o.timing.probe_interval = 100ms;
+    o.timing.hold_down = 500ms;
+    o.timing.trial_window = 300ms;
+    o.timing.trial_backoff_min = 400ms;
+    TransportMux mux(mesh.client_dp, o);
+    mesh.mux.store(&mux);
+    ASSERT_EQ(mux.establish(), TransportPath::Wss);
+    mux.start();
+    ASSERT_EQ(mux.stats().wss_url, o.wss_urls[0]);
+    // Wait for a failed try of the UDP rung: the policy now knows UDP is dead.
+    ASSERT_TRUE(wait_for([&] { return mux.stats().trials >= 1; }, 10s));
+    ASSERT_TRUE(wait_for([&] { return mux.path() == TransportPath::Wss; }, 5s));
+    first.reset();  // the tunnel goes away; the mux opens the next route
+    ASSERT_TRUE(wait_for([&] { return mux.stats().wss_url == o.wss_urls[1]; }, 10s))
+        << mux.stats().wss_url;
+    // Traffic must flow over the new tunnel, not into the closed port.
+    bool ok = false;
+    const auto deadline = Clock::now() + 15s;
+    while (!ok && Clock::now() < deadline) {
+        ok = get_once(mesh.egress(), "/ping") == "pong";
+        if (!ok) std::this_thread::sleep_for(200ms);
+    }
+    EXPECT_TRUE(ok) << "path " << transport_path_name(mux.path());
+    mux.stop();
+}
+
 TEST(TransportMtu, TheMeshPlaneFollowsTheSmallestEnabledRung) {
     ASSERT_GE(sodium_init(), 0);
     const auto start = [](uint32_t link, bool relay) {
