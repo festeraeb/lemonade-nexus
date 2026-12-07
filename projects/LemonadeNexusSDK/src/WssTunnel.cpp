@@ -144,8 +144,9 @@ void WssTunnel::Impl::run_ws() {
         http_status.store(std::max(opened.status(), 0));
         fail(opened.status() > 0 ? Failure::Upgrade : Failure::Connect);
         running.store(false);
-        spdlog::info("[WssTunnel] {} not opened ({}, status {})", opts.url,
-                     httplib::to_string(opened.error()), opened.status());
+        spdlog::info("[WssTunnel] {} not opened ({}, status {}, ssl {}, backend {:#x})", opts.url,
+                     httplib::to_string(opened.error()), opened.status(), opened.ssl_error(),
+                     static_cast<unsigned long>(opened.ssl_backend_error()));
         return;
     }
     if (!running.load()) return;
