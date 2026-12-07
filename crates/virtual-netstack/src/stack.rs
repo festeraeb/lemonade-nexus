@@ -25,7 +25,7 @@ use smoltcp::wire::{
     UdpPacket, UdpRepr,
 };
 
-use crate::bridge::{Bridge, BridgeTarget};
+use crate::bridge::{wants_write, Bridge, BridgeTarget};
 use crate::device::VirtDevice;
 
 const WAKER_TOKEN: Token = Token(0);
@@ -135,6 +135,7 @@ struct Conn {
     established: bool,     // virtual socket reached Established at least once
     bridge_eof: bool,     // bridge read returned 0
     fin_to_bridge: bool,  // we already half-closed the bridge write side
+    write_armed: bool,    // the bridge is registered for WRITABLE (see Bridge::register)
     observed: Option<Observed>,
 }
 
@@ -508,7 +509,7 @@ impl Stack {
             match target.connect() {
                 Ok(mut bridge) => {
                     let token = self.alloc_token();
-                    if bridge.register(self.poll.registry(), token).is_err() {
+                    if bridge.register(self.poll.registry(), token, true).is_err() {
                         self.abort_socket(handle);
                         continue;
                     }
@@ -537,6 +538,7 @@ impl Stack {
                             established: false,
                             bridge_eof: false,
                             fin_to_bridge: false,
+                            write_armed: true,
                             observed,
                         },
                     );
@@ -589,7 +591,7 @@ impl Stack {
 
                 let mut bridge = Bridge::Tcp(stream);
                 let conn_token = self.alloc_token();
-                if bridge.register(self.poll.registry(), conn_token).is_err() {
+                if bridge.register(self.poll.registry(), conn_token, false).is_err() {
                     self.abort_socket(handle);
                     continue;
                 }
@@ -603,6 +605,7 @@ impl Stack {
                         established: false,
                         bridge_eof: false,
                         fin_to_bridge: false,
+                        write_armed: false,
                         observed: None,
                     },
                 );
@@ -661,6 +664,18 @@ impl Stack {
                 }
                 if flush(&mut conn.bridge, &mut conn.to_bridge) {
                     progressed = true;
+                }
+                // Ask to be woken for WRITABLE only while there is something
+                // to write (or the connect is still open); otherwise a
+                // writable bridge wakes the Windows poll at once, forever.
+                let want_write = wants_write(conn.to_bridge.len(), conn.bridge.connected());
+                if want_write != conn.write_armed
+                    && conn
+                        .bridge
+                        .set_write_interest(self.poll.registry(), token, want_write)
+                        .is_ok()
+                {
+                    conn.write_armed = want_write;
                 }
                 // Virtual peer half-closed and we've drained: FIN the bridge.
                 // Only meaningful once established — !may_recv() is also true in

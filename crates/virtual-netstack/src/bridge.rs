@@ -91,12 +91,41 @@ impl Bridge {
         }
     }
 
-    pub fn register(&mut self, registry: &Registry, token: Token) -> io::Result<()> {
-        let interest = Interest::READABLE | Interest::WRITABLE;
+    /// Register with the stack's poll. WRITABLE interest belongs only to a
+    /// bridge that has bytes it could not write, or whose connect has not
+    /// finished: a socket that is writable at every poll makes a Windows
+    /// mio poll return at once, forever (mio re-arms the poll after each
+    /// WouldBlock, and a writable socket is ready the moment it is armed).
+    pub fn register(&mut self, registry: &Registry, token: Token, write: bool) -> io::Result<()> {
+        let interest = interest_for(write);
         match self {
             Bridge::Tcp(s) => s.register(registry, token, interest),
             #[cfg(unix)]
             Bridge::Unix(s) => s.register(registry, token, interest),
+        }
+    }
+
+    /// Change the interest of an already registered bridge.
+    pub fn set_write_interest(
+        &mut self,
+        registry: &Registry,
+        token: Token,
+        write: bool,
+    ) -> io::Result<()> {
+        let interest = interest_for(write);
+        match self {
+            Bridge::Tcp(s) => s.reregister(registry, token, interest),
+            #[cfg(unix)]
+            Bridge::Unix(s) => s.reregister(registry, token, interest),
+        }
+    }
+
+    /// False while a non-blocking connect is still in flight.
+    pub fn connected(&self) -> bool {
+        match self {
+            Bridge::Tcp(s) => s.peer_addr().is_ok(),
+            #[cfg(unix)]
+            Bridge::Unix(_) => true,
         }
     }
 
@@ -110,5 +139,35 @@ impl Bridge {
                 let _ = s.deregister(registry);
             }
         }
+    }
+}
+
+fn interest_for(write: bool) -> Interest {
+    if write {
+        Interest::READABLE | Interest::WRITABLE
+    } else {
+        Interest::READABLE
+    }
+}
+
+/// Whether a bridge needs WRITABLE interest: bytes are waiting for it, or its
+/// connect has not finished.
+pub fn wants_write(pending_to_bridge: usize, connected: bool) -> bool {
+    pending_to_bridge > 0 || !connected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_connected_bridge_does_not_ask_for_writable() {
+        assert!(!wants_write(0, true));
+    }
+
+    #[test]
+    fn a_bridge_with_pending_bytes_or_an_unfinished_connect_asks_for_writable() {
+        assert!(wants_write(1, true));
+        assert!(wants_write(0, false));
     }
 }
